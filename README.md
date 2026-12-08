@@ -219,9 +219,11 @@ pass decides after `reviews.coalesce_seconds`: it re-reads the live PR and
 classifies CI for that exact head.
 
 - **Held:** the row is marked `ci_held` and re-checked every
-  `prs.ci_hold.recheck_seconds`. Each held head gets one `#dev` ping and one
-  standby line, both naming the PR's "Approve and run workflows" link. Each is
-  recorded only after it was sent, so a failure is retried on the next pass.
+  `prs.ci_hold.recheck_seconds`. Each held head gets one `#dev` ping and a
+  standby line, both naming the PR's "Approve and run workflows" link. The ping
+  is recorded only after it was sent, so a failure is retried on the next pass.
+  Every pass re-asserts the standby line: an unchanged line costs no write, and
+  a line that `status` or `pause` replaced comes back.
 - **Approved:** the next pass reviews the head as usual.
 - **CI state unreadable or malformed:** never held. It is reviewed as usual and
   logged as `prs.ci_hold_check_failed`.
@@ -231,8 +233,10 @@ Commands on a held head:
 
 - `review` and `full review` force a round for the head they were issued
   against. The report shows `CI awaiting maintainer approval (not run)`.
-- `pause` behaves as on any PR. `resume` returns to the hold without a second
-  ping.
+- `pause` records the pause but posts no `Review paused` check: a neutral check
+  would satisfy the required one. If the hold cannot be confirmed at that
+  moment, `pause` posts the check as on any PR. `resume` returns to the hold
+  without a second ping.
 - Closing or merging the PR drops the hold.
 
 The `prs.ci_hold` keys:

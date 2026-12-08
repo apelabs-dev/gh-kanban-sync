@@ -841,6 +841,19 @@ def _ci_hold_gate(ctx, entity, force, now) -> Optional[dict]:
         return None
     repo, number = entity.repo, entity.number
     pr = _fetch_pr(ctx, repo, number)
+    runs = ci_held_runs(ctx, repo, number, pr, force)
+    if runs is None:
+        return None
+    recheck = timedelta(seconds=ctx.config.prs.ci_hold.recheck_seconds)
+    ctx.state.upsert_entity(
+        repo, "pr", number, status="ci_held", review_due_at=iso(now + recheck)
+    )
+    ci_hold.announce(ctx, repo, number, ci_hold.head_sha(pr), runs)
+    return {"action": "ci_held", "card_id": entity.card_id}
+
+
+def ci_held_runs(ctx, repo, number, pr, force=None) -> Optional[list]:
+    """The held run ids when the live *pr* head is CI-held; ``None`` as above."""
     sha = ci_hold.head_sha(pr)
     if not (sha and ci_hold.applies(ctx, repo, pr)):
         return None
@@ -851,7 +864,7 @@ def _ci_hold_gate(ctx, entity, force, now) -> Optional[dict]:
     if force is not None and not force.get("resume") and force.get("sha") == sha:
         return None
     try:
-        runs = ci_hold.held_runs(ctx, repo, sha)
+        return ci_hold.held_runs(ctx, repo, sha)
     except Exception as exc:
         ctx.logger.warning(
             "could not read the CI state of %s#%s head %s; reviewing it as "
@@ -859,14 +872,6 @@ def _ci_hold_gate(ctx, entity, force, now) -> Optional[dict]:
             extra={"event": "prs.ci_hold_check_failed"},
         )
         return None
-    if runs is None:
-        return None
-    recheck = timedelta(seconds=ctx.config.prs.ci_hold.recheck_seconds)
-    ctx.state.upsert_entity(
-        repo, "pr", number, status="ci_held", review_due_at=iso(now + recheck)
-    )
-    ci_hold.announce(ctx, repo, number, sha, runs)
-    return {"action": "ci_held", "card_id": entity.card_id}
 
 
 def _publish_push_time(ctx, repo, number, sha, entity, status) -> None:

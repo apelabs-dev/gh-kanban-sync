@@ -107,7 +107,7 @@ def forget(ctx, repo, number) -> None:
 
 
 def announce(ctx, repo, number, sha, run_ids) -> None:
-    """One #dev ping and one standby line per (PR, head), each recorded once sent.
+    """One #dev ping per (PR, head), recorded once sent, and the standby line.
 
     A failure is retried on the next pass; a crash between a send and its record
     can repeat that send, never drop it.
@@ -143,10 +143,10 @@ def announce(ctx, repo, number, sha, run_ids) -> None:
                 "could not ping #dev for held %s#%s; retrying next pass: %s" % (repo, n, exc),
                 extra={"event": "prs.ci_hold_ping_failed"},
             )
-    if not rec.get("commented"):
-        line = "🤖 Hermes review · head %s — waiting · %s · %s · %s" % (
-            sha[:7], HELD_WORDING, approve, "the review starts once CI runs"
-        )
-        result = pr_comment.upsert_queued(ctx, repo, n, line, round_no=None, sha=sha)
-        rec["commented"] = isinstance(result, dict) and result.get("action") != "stale"
+    line = "🤖 Hermes review · head %s — waiting · %s · %s · %s" % (
+        sha[:7], HELD_WORDING, approve, "the review starts once CI runs"
+    )
+    # Every held pass re-asserts the line: an unchanged one costs no write, and
+    # one a `status` or `pause` replaced comes back (with the Approve link).
+    pr_comment.upsert_queued(ctx, repo, n, line, round_no=None, sha=sha)
     ctx.state.meta_set(key, json.dumps(rec, sort_keys=True))
