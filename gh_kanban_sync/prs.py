@@ -2699,6 +2699,20 @@ def build_brief(ctx, repo, number, pr, *, round_no=1, previous_sha=None) -> str:
         "…diff + guide + CI status only; only the cheap checks the guide "
         "names; never re-run CI, never push, never merge, never approve.",
         "",
+        "## Severity — grade by real impact",
+        "Rate each finding by what actually breaks in this repo as deployed, "
+        "not by which stated invariant or PR promise it violates.",
+        "- Major or Critical needs a reachable path to a wrong merge, lost or "
+        "corrupted data, a security exposure, or a broken core workflow.",
+        "- First check what already contains the harm: the repo's required "
+        "checks and rulesets, defaults and feature flags (off by default = "
+        "opt-in), and fail-safe paths. If another control blocks it, or the "
+        "worst case is wasted work, an early or duplicate review, or noise, "
+        "it is Minor at most.",
+        "- For races, say how wide the window is.",
+        "- Each Major or Critical `detail` states \"worst case: …; contained "
+        "by: …\".",
+        "",
     ]
     lines += _labels_section_lines(
         ctx, repo, number, state, _pr_label_names(pr)

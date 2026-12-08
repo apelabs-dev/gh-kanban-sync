@@ -3709,6 +3709,21 @@ def test_build_brief_labels_section_lists_configured_areas(
     assert "none configured for this repo" not in body
 
 
+def test_build_brief_grades_severity_by_real_impact(tmp_path, shipped_config):
+    ctx = make_ctx(tmp_path, shipped_config, RecorderRunner())
+
+    body = prs.build_brief(ctx, "sur9e", 44, pr_event()["pull_request"])
+
+    section = body.split("## Severity — grade by real impact\n", 1)[1]
+    section = section.split("\n## ", 1)[0]
+    assert "required checks and rulesets" in section
+    assert "it is Minor at most" in section
+    assert "worst case: …; contained by: …" in section
+    # The section sits between the depth rules and the verdict list.
+    assert body.index("## Depth") < body.index("## Severity")
+    assert body.index("## Severity") < body.index("## Verdict (pick one)")
+
+
 @pytest.mark.parametrize(
     "event_kwargs, state",
     [
