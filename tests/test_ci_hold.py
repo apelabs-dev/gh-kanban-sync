@@ -481,6 +481,107 @@ def test_a_same_repo_head_pushed_after_the_gate_read_is_dispatched_as_today(
     assert prs.round_sha_for(h.ctx, REPO, NUMBER) == SHA_B
 
 
+SHA_D = "dd44" * 10
+# A webhook can move the row between the dispatch's write of the live head and its
+# read-back. The round is built from that row, so it must hold the gated head.
+
+
+def _card(h, *statuses, then):
+    shows = iter(statuses)
+    h.runner.responses["show"] = lambda argv, env: (
+        0,
+        json.dumps({"task": {"id": "t_c0de0001", "status": next(shows, then)}}),
+        "",
+    )
+
+
+def _round_one_on_c(h, monkeypatch):
+    monkeypatch.setenv("GH_SYNC_CAPABILITIES", "reopen,link-ref,reclaim")
+    h.github.pr["head"] = SHA_C
+    h.approve(SHA_C)
+    h.webhook("opened")
+    h.due_pass()  # a fork's round 1 starts here, a same-repo PR's at open
+    assert len(h.card_creates()) == 1
+    assert prs.round_sha_for(h.ctx, REPO, NUMBER) == SHA_C
+
+
+def _a_with_its_webhook_in_flight(h):
+    h.github.pr["head"] = SHA_A  # both of the due pass's reads see A, the row does not
+    h.approve(SHA_A)
+
+
+def _push_lands_after_the_refresh(h, monkeypatch, sha):
+    """*sha*'s push webhook runs right after the dispatch writes A back to the row.
+
+    The read-back then returns *sha*: the row the round would be built from.
+    """
+    real = h.ctx.state.upsert_entity
+
+    def upsert(repo, kind, number, **fields):
+        real(repo, kind, number, **fields)
+        if fields == {"last_head_sha": SHA_A}:  # the dispatch's refresh write
+            monkeypatch.setattr(h.ctx.state, "upsert_entity", real)
+            h.push(sha)
+
+    monkeypatch.setattr(h.ctx.state, "upsert_entity", upsert)
+
+
+def _nothing_dispatched_for_b(h, writes):
+    assert len(h.card_writes()) == writes  # no brief, no reopen
+    assert _check_posts_for(h, SHA_B) == []
+    assert prs.round_sha_for(h.ctx, REPO, NUMBER) == SHA_C
+    assert prs.current_round_for(h.ctx, REPO, NUMBER) == 1
+    assert not any(SHA_B[:7] in " ".join(c["argv"]) for c in h.runner.calls)
+    row = h.row()
+    assert row.last_head_sha == SHA_B and row.review_due_at is not None  # still due
+    with no_checkruns() as calls:
+        assert h.due_pass() == ["ci_held"]  # the next pass classifies B
+    assert calls == [] and len(h.card_writes()) == writes
+
+
+@pytest.mark.parametrize("card", ["ready", "review", "done", "archived"])
+def test_a_row_head_moved_after_the_refresh_is_never_dispatched(h, monkeypatch, card):
+    _round_one_on_c(h, monkeypatch)
+    _card(h, then=card)
+    h.push(SHA_D)  # D's CI is held: the row is re-checked every minute
+    assert h.due_pass() == ["ci_held"]
+    _a_with_its_webhook_in_flight(h)
+    writes = len(h.card_writes())
+    _push_lands_after_the_refresh(h, monkeypatch, SHA_B)
+
+    assert h.due_pass() == ["deferred"]
+
+    _nothing_dispatched_for_b(h, writes)
+
+
+def test_a_row_head_moved_during_a_supersede_is_never_dispatched(h, monkeypatch):
+    _round_one_on_c(h, monkeypatch)
+    _card(h, "running", "running", then="ready")  # D's push read, the due pass's, reclaimed
+    h.push(SHA_D, runs=[started_run(sha=SHA_D)])
+    _a_with_its_webhook_in_flight(h)
+    writes = len(h.card_writes())
+    _push_lands_after_the_refresh(h, monkeypatch, SHA_B)
+
+    assert h.due_pass() == ["deferred"]
+
+    assert [c["command"] for c in h.runner.calls].count("reclaim") == 1
+    _nothing_dispatched_for_b(h, writes)
+
+
+def test_a_same_repo_row_head_moved_after_the_refresh_is_dispatched_as_today(
+    tmp_path, shipped_config, clock, monkeypatch
+):
+    h = Harness(tmp_path, shipped_config, clock, fork=False)
+    _round_one_on_c(h, monkeypatch)
+    _card(h, then="ready")
+    h.push(SHA_D)
+    _a_with_its_webhook_in_flight(h)
+    _push_lands_after_the_refresh(h, monkeypatch, SHA_B)
+
+    assert h.due_pass() == ["reopened"]
+    assert prs.round_sha_for(h.ctx, REPO, NUMBER) == SHA_B
+
+
 # -- fail open ---------------------------------------------------------------
 @pytest.mark.parametrize(
     "pages",
