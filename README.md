@@ -405,3 +405,5 @@ to any local process that can read it. Do not patch the installed extension to
 ## License
 
 MIT. See `LICENSE`.
+
+<!-- wiring proof: throwaway PR, closed after the test -->
