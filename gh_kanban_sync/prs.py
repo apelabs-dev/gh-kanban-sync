@@ -20,6 +20,7 @@ from typing import Optional
 from . import (
     capabilities,
     checkruns,
+    ci_hold,
     duelock,
     kanban,
     notify_lines,
@@ -167,11 +168,13 @@ def clear_paused(ctx, repo, number) -> None:
         )
 
 
-def arm_round_now(ctx, repo, number, *, mode=None, head_sha=None) -> None:
+def arm_round_now(
+    ctx, repo, number, *, mode=None, head_sha=None, resume=False
+) -> None:
     """Arm a due review for the next router tail (bypasses the coalesce wait).
 
     ``mode="full"`` also records the force marker the sweep uses to bypass the
-    same-sha guard.
+    same-sha guard. ``resume=True`` marks a `resume`: it never lifts a CI hold.
     """
     due = iso(utcnow())
     n = int(number)
@@ -206,6 +209,7 @@ def arm_round_now(ctx, repo, number, *, mode=None, head_sha=None) -> None:
                     "mode": "full" if mode == "full" else "review",
                     "sha": head_sha or "",
                     "at": iso(utcnow()),
+                    **({"resume": True} if resume else {}),
                 },
                 sort_keys=True,
             ),
@@ -638,7 +642,9 @@ def handle_pull_request(ctx, payload) -> None:
             reason = skip_review_reason(ctx, repo, number, pr)
         if reason:
             _mark_skipped(ctx, repo, number, pr, reason)
-        else:
+        elif (entity is not None and entity.card_id) or not _ci_hold_defers(
+            ctx, repo, number, pr
+        ):
             _ensure_card(ctx, repo, number, pr, round_no=None)
     elif action == "synchronize":
         _on_synchronize(ctx, repo, number, pr)
@@ -759,7 +765,8 @@ def _on_synchronize(ctx, repo, number, pr) -> None:
             status="debouncing",
             review_due_at=due,
         )
-        _publish_push_time(ctx, repo, number, sha, None, None)
+        if not ci_hold.applies(ctx, repo, pr):  # a fork head: the due pass decides
+            _publish_push_time(ctx, repo, number, sha, None, None)
         return
 
     status = _card_status(ctx, entity.card_id, _board_for(ctx, entity))
@@ -793,7 +800,79 @@ def _on_synchronize(ctx, repo, number, pr) -> None:
             ),
         )
 
-    _publish_push_time(ctx, repo, number, sha, entity, status)
+    if not ci_hold.applies(ctx, repo, pr):  # a fork head: the due pass decides
+        _publish_push_time(ctx, repo, number, sha, entity, status)
+
+
+def _ci_hold_defers(ctx, repo, number, pr) -> bool:
+    """``prs.ci_hold``: leave a fresh fork head to the due pass instead.
+
+    Its CI state is not known yet; the due pass classifies it after the
+    coalesce window. A head that already went to a reviewer is not deferred.
+    """
+    sha = ci_hold.head_sha(pr)
+    if not (sha and ci_hold.applies(ctx, repo, pr)):
+        return False
+    if round_sha_for(ctx, repo, number) == sha:
+        return False
+    due = utcnow() + timedelta(seconds=ctx.config.reviews.coalesce_seconds)
+    ctx.state.upsert_entity(
+        repo,
+        "pr",
+        number,
+        last_head_sha=sha,
+        last_updated_at=pr.get("updated_at"),
+        status="debouncing",
+        review_due_at=iso(due),
+    )
+    return True
+
+
+def _ci_hold_gate(ctx, entity, force, now) -> tuple:
+    """``prs.ci_hold``: park a fork head whose CI awaits approval.
+
+    Re-reads the live PR and classifies CI for that exact head. A held head
+    gets no card, no round and no check write of any kind; the row is
+    re-checked every ``recheck_seconds``. ``None`` = review as usual: not a
+    fork, not held, unknown CI state, or `review` / `full review` issued
+    against this very head. Returns ``(that, sha)``; *sha* is the head read
+    (``""`` none, ``None`` hold off), the only fork head this pass may dispatch.
+    """
+    if not ctx.config.prs.ci_hold.enabled:
+        return None, None
+    repo, number = entity.repo, entity.number
+    pr = _fetch_pr(ctx, repo, number)
+    runs = ci_held_runs(ctx, repo, number, pr, force)
+    if runs is None:
+        return None, ci_hold.head_sha(pr) or ""
+    recheck = timedelta(seconds=ctx.config.prs.ci_hold.recheck_seconds)
+    ctx.state.upsert_entity(
+        repo, "pr", number, status="ci_held", review_due_at=iso(now + recheck)
+    )
+    ci_hold.announce(ctx, repo, number, ci_hold.head_sha(pr), runs)
+    return {"action": "ci_held", "card_id": entity.card_id}, None
+
+
+def ci_held_runs(ctx, repo, number, pr, force=None) -> Optional[list]:
+    """The held run ids when the live *pr* head is CI-held; ``None`` as above."""
+    sha = ci_hold.head_sha(pr)
+    if not (sha and ci_hold.applies(ctx, repo, pr)):
+        return None
+    if pr.get("state") != "open" or pr.get("draft") is True:
+        return None
+    if round_sha_for(ctx, repo, number) == sha:
+        return None  # this head already went to a reviewer
+    if force is not None and not force.get("resume") and force.get("sha") == sha:
+        return None
+    try:
+        return ci_hold.held_runs(ctx, repo, sha)
+    except Exception as exc:
+        ctx.logger.warning(
+            "could not read the CI state of %s#%s head %s; reviewing it as "
+            "usual: %s" % (repo, number, sha[:12], _short_error(exc)),
+            extra={"event": "prs.ci_hold_check_failed"},
+        )
+        return None
 
 
 def _publish_push_time(ctx, repo, number, sha, entity, status) -> None:
@@ -962,6 +1041,10 @@ def _sweep_one(ctx, entity, board, now) -> dict:
         )
         return {"action": "paused", "card_id": entity.card_id}
 
+    held, gated_sha = _ci_hold_gate(ctx, entity, force, now)
+    if held is not None:
+        return held
+
     full_force = force is not None and force.get("mode") == "full"
     # An explicit command (review / full review / resume) beats the opt-out.
     outcome = _sweep_due_round(
@@ -971,6 +1054,7 @@ def _sweep_one(ctx, entity, board, now) -> dict:
         now,
         full_force=full_force,
         honor_skip=force is None,
+        gated_sha=gated_sha,
     )
 
     if force is not None and outcome.get("action") not in (
@@ -983,7 +1067,7 @@ def _sweep_one(ctx, entity, board, now) -> dict:
 
 
 def _sweep_due_round(
-    ctx, entity, board, now, *, full_force=False, honor_skip=True
+    ctx, entity, board, now, *, full_force=False, honor_skip=True, gated_sha=None
 ) -> dict:
     """The pre-A5 dispatch decision, with the same-sha guard optionally bypassed."""
     status, in_flight = _card_state(ctx, entity.card_id, board)
@@ -1013,7 +1097,7 @@ def _sweep_due_round(
             return {"action": "noop", "card_id": entity.card_id}
         try:
             return _next_review_round(
-                ctx, entity, now, honor_skip=honor_skip
+                ctx, entity, now, honor_skip=honor_skip, gated_sha=gated_sha
             )
         except CardInFlight:
             return _in_flight_outcome(ctx, entity)
@@ -1035,14 +1119,15 @@ def _sweep_due_round(
 
     if round_sha:
         return _supersede_running(
-            ctx, entity, board, now, round_sha, honor_skip=honor_skip
+            ctx, entity, board, now, round_sha, honor_skip=honor_skip,
+            gated_sha=gated_sha,
         )
 
     return _defer_due(ctx, entity, now)
 
 
 def _supersede_running(
-    ctx, entity, board, now, round_sha, *, honor_skip=True
+    ctx, entity, board, now, round_sha, *, honor_skip=True, gated_sha=None
 ) -> dict:
     """Cancel the in-flight check, reclaim the card once, then dispatch."""
     repo = entity.repo
@@ -1106,7 +1191,7 @@ def _supersede_running(
     refreshed = ctx.state.get_entity(repo, "pr", number) or entity
     try:
         return _next_review_round(
-            ctx, refreshed, now, honor_skip=honor_skip
+            ctx, refreshed, now, honor_skip=honor_skip, gated_sha=gated_sha
         )
     except CardInFlight:
         return _in_flight_outcome(ctx, refreshed)
@@ -1197,7 +1282,8 @@ def backfill_open_prs(ctx, repo_full_name, *, items=None) -> None:
                     reason,
                 )
                 continue
-            _ensure_card(ctx, repo, number, item, round_no=None)
+            if not _ci_hold_defers(ctx, repo, number, item):
+                _ensure_card(ctx, repo, number, item, round_no=None)
         except Exception:
             ctx.logger.exception(
                 "PR backfill failed for %s#%s" % (repo, number),
@@ -1717,7 +1803,9 @@ def _defer_due(ctx, entity, now) -> dict:
     return {"action": "deferred", "card_id": entity.card_id}
 
 
-def _next_review_round(ctx, entity, now, pr=None, *, honor_skip=True) -> dict:
+def _next_review_round(
+    ctx, entity, now, pr=None, *, honor_skip=True, gated_sha=None
+) -> dict:
     repo = entity.repo
     number = entity.number
     board = _board_for(ctx, entity)
@@ -1738,6 +1826,9 @@ def _next_review_round(ctx, entity, now, pr=None, *, honor_skip=True) -> dict:
                 entity = (
                     ctx.state.get_entity(repo, "pr", number) or entity
                 )
+            if gated_sha is not None and ci_hold.applies(ctx, repo, pr):
+                if ci_hold.head_sha(pr) != gated_sha:  # the gate classified another head
+                    return _defer_due(ctx, entity, now)  # the next pass classifies this one
 
     if isinstance(pr, dict) and pr:
         if pr.get("draft") is True:
@@ -1773,6 +1864,9 @@ def _next_review_round(ctx, entity, now, pr=None, *, honor_skip=True) -> dict:
     if status == "running":
         return _defer_due(ctx, entity, now)
 
+    if gated_sha is not None and ci_hold.applies(ctx, repo, pr):
+        if entity.last_head_sha != gated_sha:  # _pr_with_head would dispatch the row's head
+            return _defer_due(ctx, entity, now)  # a webhook moved it: the next pass classifies
     data = _pr_with_head(pr if isinstance(pr, dict) else {}, entity)
     was_completed = status in ("done", "review")
 
@@ -2311,6 +2405,7 @@ def _close_pr_disposition(
             )
 
     try:
+        ci_hold.forget(ctx, repo, number)  # a CI hold has nothing to finish
         if disposed:
             ctx.state.upsert_entity(
                 repo,
@@ -2402,7 +2497,8 @@ def _on_reopened(ctx, repo, number, pr) -> None:
         if reason:
             _mark_skipped(ctx, repo, number, pr, reason)
             return
-        _ensure_card(ctx, repo, number, pr)
+        if not _ci_hold_defers(ctx, repo, number, pr):
+            _ensure_card(ctx, repo, number, pr)
         return
 
     sha = (pr.get("head") or {}).get("sha")
@@ -2410,7 +2506,8 @@ def _on_reopened(ctx, repo, number, pr) -> None:
         ctx.state.upsert_entity(repo, "pr", number, last_head_sha=sha)
         entity = ctx.state.get_entity(repo, "pr", number)
 
-    _next_review_round(ctx, entity, utcnow(), pr=pr)
+    if not _ci_hold_defers(ctx, repo, number, pr):
+        _next_review_round(ctx, entity, utcnow(), pr=pr)
 
 
 # -- brief rendering ------------------------------------------------------
@@ -2535,6 +2632,9 @@ def build_brief(ctx, repo, number, pr, *, round_no=1, previous_sha=None) -> str:
 
     sha = head.get("sha") or ""
     ci = ci_summary(ctx, full_name, sha)
+    note = ci_hold.brief_note(ctx, repo, pr)
+    if note:
+        ci += "\n" + note
     source_ref = source_card_ref(
         "%s %s" % (head.get("ref") or "", pr.get("body") or "")
     )

@@ -317,12 +317,16 @@ def _review(ctx, repo, number, full, verb) -> None:
 
 
 def _pause(ctx, repo, number, full) -> None:
-    head = _head_sha(_read_pr(ctx, full, number))
+    pr = _read_pr(ctx, full, number)
+    head = _head_sha(pr)
     prs.set_paused(ctx, repo, number, head_sha=head)
 
     entity = ctx.state.get_entity(repo, "pr", number)
     sha = head or (entity.last_head_sha if entity is not None else None)
-    checkruns.conclude_paused(ctx, repo, number, expected_sha=sha)
+    # A CI-held head has no check, and that gap is the merge block: a neutral
+    # "paused" check would pass it. Only a known hold skips (``prs.ci_hold``).
+    if prs.ci_held_runs(ctx, repo, number, pr) is None:
+        checkruns.conclude_paused(ctx, repo, number, expected_sha=sha)
 
     check = _check_text(ctx, full, sha)
     verdict = _verdict_text(ctx, full, number)
@@ -345,7 +349,7 @@ def _resume(ctx, repo, number, full) -> None:
     # so the dispatch ledger alone would make a same-head resume a noop. Force
     # the round unless this head really posted a verdict.
     mode = None if head and reviewed == head else "full"
-    prs.arm_round_now(ctx, repo, number, mode=mode, head_sha=head)
+    prs.arm_round_now(ctx, repo, number, mode=mode, head_sha=head, resume=True)
 
 
 def _status(ctx, repo, number, full) -> None:

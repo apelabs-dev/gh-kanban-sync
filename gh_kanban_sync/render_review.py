@@ -357,14 +357,19 @@ def _normalise_labels(labels) -> dict:
     }
 
 
+def _ci_text(ci) -> str:
+    """``n/a``, ``14/16 ✅``, or a fork run GitHub holds for approval."""
+    if ci is None:
+        return "n/a"
+    if ci.get("status") == "awaiting_approval":
+        return "awaiting maintainer approval (not run)"
+    return "%d/%d ✅" % (ci["passed"], ci["total"])
+
+
 def _review_info_section(report: Mapping[str, Any]) -> str:
     verdict = report["verdict"]
     head = report.get("head_sha") or "unknown"
-    ci = report.get("ci")
-    ci_text = "n/a" if ci is None else "%d/%d ✅" % (
-        ci["passed"],
-        ci["total"],
-    )
+    ci_text = _ci_text(report.get("ci"))
     model = report.get("model")
     lines = [
         "<details><summary>ℹ️ Review info</summary>",
@@ -432,11 +437,7 @@ def _header_section(report: Mapping[str, Any]) -> str:
     verdict = report["verdict"]
     head = report.get("head_sha") or ""
     sha7 = str(head)[:7] if head else "unknown"
-    ci = report.get("ci")
-    ci_text = "CI n/a" if ci is None else "CI %d/%d ✅" % (
-        ci["passed"],
-        ci["total"],
-    )
+    ci_text = "CI %s" % _ci_text(report.get("ci"))
     fixes = sum(
         1
         for finding in report["findings"]
@@ -808,14 +809,15 @@ def validate_report(report: Mapping[str, Any]) -> dict:
             raise ReviewReportError(
                 "report 'ci' must be an object or null"
             )
+        held = dict(ci) == {"status": "awaiting_approval"}  # never a finding
         passed = ci.get("passed")
         total = ci.get("total")
-        for name, value in (("passed", passed), ("total", total)):
+        for name, value in () if held else (("passed", passed), ("total", total)):
             if isinstance(value, bool) or not isinstance(value, int):
                 raise ReviewReportError(
                     "report 'ci.%s' must be an integer" % name
                 )
-        normalised["ci"] = {"passed": passed, "total": total}
+        normalised["ci"] = dict(ci) if held else {"passed": passed, "total": total}
 
     head_sha = normalised.get("head_sha")
     if head_sha is not None and not isinstance(head_sha, str):
