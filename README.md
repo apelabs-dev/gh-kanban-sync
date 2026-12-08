@@ -214,9 +214,11 @@ A head is held only when all of these hold:
 Same-repo PRs, release and bot PRs, repos without workflows and heads whose runs
 have started are never held.
 
-For a fork PR, the push and open webhooks publish nothing. The per-minute due
-pass decides after `reviews.coalesce_seconds`: it re-reads the live PR and
-classifies CI for that exact head.
+For a fork PR eligible for automatic review, the push and open webhooks leave
+the decision to the per-minute due pass, which re-reads the live PR after
+`reviews.coalesce_seconds` and classifies CI for that exact head. A push while
+review is explicitly paused still posts a neutral `Review paused` check, as on
+any PR, even when the new head's CI is held.
 
 - **Held:** the row is marked `ci_held` and re-checked every
   `prs.ci_hold.recheck_seconds`. Each held head gets one `#dev` ping and a
