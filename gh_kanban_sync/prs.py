@@ -828,28 +828,29 @@ def _ci_hold_defers(ctx, repo, number, pr) -> bool:
     return True
 
 
-def _ci_hold_gate(ctx, entity, force, now) -> Optional[dict]:
+def _ci_hold_gate(ctx, entity, force, now) -> tuple:
     """``prs.ci_hold``: park a fork head whose CI awaits approval.
 
     Re-reads the live PR and classifies CI for that exact head. A held head
     gets no card, no round and no check write of any kind; the row is
     re-checked every ``recheck_seconds``. ``None`` = review as usual: not a
     fork, not held, unknown CI state, or `review` / `full review` issued
-    against this very head.
+    against this very head. Returns ``(that, sha)``; *sha* is the head read
+    (``""`` none, ``None`` hold off), the only fork head this pass may dispatch.
     """
     if not ctx.config.prs.ci_hold.enabled:
-        return None
+        return None, None
     repo, number = entity.repo, entity.number
     pr = _fetch_pr(ctx, repo, number)
     runs = ci_held_runs(ctx, repo, number, pr, force)
     if runs is None:
-        return None
+        return None, ci_hold.head_sha(pr) or ""
     recheck = timedelta(seconds=ctx.config.prs.ci_hold.recheck_seconds)
     ctx.state.upsert_entity(
         repo, "pr", number, status="ci_held", review_due_at=iso(now + recheck)
     )
     ci_hold.announce(ctx, repo, number, ci_hold.head_sha(pr), runs)
-    return {"action": "ci_held", "card_id": entity.card_id}
+    return {"action": "ci_held", "card_id": entity.card_id}, None
 
 
 def ci_held_runs(ctx, repo, number, pr, force=None) -> Optional[list]:
@@ -1040,7 +1041,7 @@ def _sweep_one(ctx, entity, board, now) -> dict:
         )
         return {"action": "paused", "card_id": entity.card_id}
 
-    held = _ci_hold_gate(ctx, entity, force, now)
+    held, gated_sha = _ci_hold_gate(ctx, entity, force, now)
     if held is not None:
         return held
 
@@ -1053,6 +1054,7 @@ def _sweep_one(ctx, entity, board, now) -> dict:
         now,
         full_force=full_force,
         honor_skip=force is None,
+        gated_sha=gated_sha,
     )
 
     if force is not None and outcome.get("action") not in (
@@ -1065,7 +1067,7 @@ def _sweep_one(ctx, entity, board, now) -> dict:
 
 
 def _sweep_due_round(
-    ctx, entity, board, now, *, full_force=False, honor_skip=True
+    ctx, entity, board, now, *, full_force=False, honor_skip=True, gated_sha=None
 ) -> dict:
     """The pre-A5 dispatch decision, with the same-sha guard optionally bypassed."""
     status, in_flight = _card_state(ctx, entity.card_id, board)
@@ -1095,7 +1097,7 @@ def _sweep_due_round(
             return {"action": "noop", "card_id": entity.card_id}
         try:
             return _next_review_round(
-                ctx, entity, now, honor_skip=honor_skip
+                ctx, entity, now, honor_skip=honor_skip, gated_sha=gated_sha
             )
         except CardInFlight:
             return _in_flight_outcome(ctx, entity)
@@ -1117,14 +1119,15 @@ def _sweep_due_round(
 
     if round_sha:
         return _supersede_running(
-            ctx, entity, board, now, round_sha, honor_skip=honor_skip
+            ctx, entity, board, now, round_sha, honor_skip=honor_skip,
+            gated_sha=gated_sha,
         )
 
     return _defer_due(ctx, entity, now)
 
 
 def _supersede_running(
-    ctx, entity, board, now, round_sha, *, honor_skip=True
+    ctx, entity, board, now, round_sha, *, honor_skip=True, gated_sha=None
 ) -> dict:
     """Cancel the in-flight check, reclaim the card once, then dispatch."""
     repo = entity.repo
@@ -1188,7 +1191,7 @@ def _supersede_running(
     refreshed = ctx.state.get_entity(repo, "pr", number) or entity
     try:
         return _next_review_round(
-            ctx, refreshed, now, honor_skip=honor_skip
+            ctx, refreshed, now, honor_skip=honor_skip, gated_sha=gated_sha
         )
     except CardInFlight:
         return _in_flight_outcome(ctx, refreshed)
@@ -1800,7 +1803,9 @@ def _defer_due(ctx, entity, now) -> dict:
     return {"action": "deferred", "card_id": entity.card_id}
 
 
-def _next_review_round(ctx, entity, now, pr=None, *, honor_skip=True) -> dict:
+def _next_review_round(
+    ctx, entity, now, pr=None, *, honor_skip=True, gated_sha=None
+) -> dict:
     repo = entity.repo
     number = entity.number
     board = _board_for(ctx, entity)
@@ -1821,6 +1826,9 @@ def _next_review_round(ctx, entity, now, pr=None, *, honor_skip=True) -> dict:
                 entity = (
                     ctx.state.get_entity(repo, "pr", number) or entity
                 )
+            if gated_sha is not None and ci_hold.applies(ctx, repo, pr):
+                if ci_hold.head_sha(pr) != gated_sha:  # the gate classified another head
+                    return _defer_due(ctx, entity, now)  # the next pass classifies this one
 
     if isinstance(pr, dict) and pr:
         if pr.get("draft") is True:

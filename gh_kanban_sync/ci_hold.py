@@ -57,10 +57,11 @@ def held_runs(ctx, repo, sha) -> Optional[list]:
     """The held run ids when every Actions run on *sha* awaits approval.
 
     ``None`` when there is no run or any run started. Raises on an unreadable
-    or malformed page, a short listing or a malformed run: callers fail open.
+    or malformed page, a short, shifted (``total_count`` moving between pages)
+    or repeating listing or a malformed run: callers fail open.
     """
     path = "/repos/%s/%s/actions/runs" % (ctx.config.org, repo)
-    runs = []
+    runs, totals = [], set()
     for page in range(1, _MAX_PAGES + 1):
         data = ctx.gh.get(path, {"head_sha": sha, "per_page": 100, "page": page}).json()
         batch = data.get("workflow_runs") if isinstance(data, dict) else None
@@ -68,7 +69,8 @@ def held_runs(ctx, repo, sha) -> Optional[list]:
         if not isinstance(batch, list) or not (_is_id(total) or total == 0):
             raise ValueError("%s page %d is not a workflow-run listing" % (path, page))
         runs.extend(batch)
-        if len(runs) >= total:
+        totals.add(total)
+        if len(runs) >= total or not batch:
             break
     else:
         raise ValueError("%s lists more than %d pages" % (path, _MAX_PAGES))
@@ -78,6 +80,8 @@ def held_runs(ctx, repo, sha) -> Optional[list]:
         for r in runs
     ):
         raise ValueError("%s lists a malformed workflow run" % path)
+    if len(totals) != 1 or len(runs) != total or len({r["id"] for r in runs}) != total:
+        raise ValueError("%s is a short, shifted or repeating listing" % path)
     mine = [r for r in runs if r["head_sha"] == sha]
     held = [
         r["id"] for r in mine
