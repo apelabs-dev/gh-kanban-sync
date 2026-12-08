@@ -174,7 +174,8 @@ def test_one_version_on_three_surfaces(repo_root):
     manifest_version = str(_manifest(repo_root)["version"])
     pyproject_version = str(_pyproject_version(repo_root))
 
-    assert __version__ == "0.1.0"
+    # Release Please bumps all three together; pin the shape, not the number.
+    assert re.fullmatch(r"\d+\.\d+\.\d+", __version__)
     assert manifest_version == __version__
     assert pyproject_version == __version__
 
