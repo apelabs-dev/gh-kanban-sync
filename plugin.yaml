@@ -1,7 +1,7 @@
 manifest_version: 2
 api_version: 1
 name: gh-kanban-sync
-version: 0.1.0 # x-release-please-version
+version: 0.2.0 # x-release-please-version
 description: >-
   Sync GitHub issues and pull requests into Hermes Kanban boards from webhook
   events and a reconcile pass. Exposes one CLI command, `hermes gh-sync`.
