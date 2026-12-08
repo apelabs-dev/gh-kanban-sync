@@ -196,6 +196,52 @@ Turning pieces off:
   `reviews.skip.marker`, `max_changed_lines` and `max_changed_files` tune it.
 - `reviews.verdict_map` — override the verdict -> conclusion mapping.
 
+### Fork PRs whose CI awaits approval
+
+GitHub holds a fork PR's workflow runs at `action_required` until a maintainer
+clicks "Approve and run workflows". With `prs.ci_hold.enabled: true`, such a head
+gets **no** review until its CI is approved: no card, no round and no
+`Hermes review` check run at all. Because `Hermes review` is a required check,
+the missing check is what blocks the merge, so there is nothing to finish
+afterwards.
+
+A head is held only when all of these hold:
+
+- the PR comes from a fork (head repo differs from base repo);
+- its head commit has at least one Actions run;
+- every run on it is `action_required`.
+
+Same-repo PRs, release and bot PRs, repos without workflows and heads whose runs
+have started are never held.
+
+For a fork PR, the push and open webhooks publish nothing. The per-minute due
+pass decides after `reviews.coalesce_seconds`: it re-reads the live PR and
+classifies CI for that exact head.
+
+- **Held:** the row is marked `ci_held` and re-checked every
+  `prs.ci_hold.recheck_seconds`. Each held head gets one `#dev` ping and one
+  standby line, both naming the PR's "Approve and run workflows" link. Each is
+  recorded only after it was sent, so a failure is retried on the next pass.
+- **Approved:** the next pass reviews the head as usual.
+- **CI state unreadable or malformed:** never held. It is reviewed as usual and
+  logged as `prs.ci_hold_check_failed`.
+- **New push:** the new head is classified fresh, with its own ping.
+
+Commands on a held head:
+
+- `review` and `full review` force a round for the head they were issued
+  against. The report shows `CI awaiting maintainer approval (not run)`.
+- `pause` behaves as on any PR. `resume` returns to the hold without a second
+  ping.
+- Closing or merging the PR drops the hold.
+
+The `prs.ci_hold` keys:
+
+- `enabled`: default `false`. Turning it on is a deploy step.
+- `ping`: default `true`. `false` keeps the standby line and skips the `#dev`
+  ping.
+- `recheck_seconds`: default `60`.
+
 The check run is gated by the App's own permission: it is published only while
 the App holds `checks: write`, and `gh-sync status` reports
 `checks: enabled` or `checks: unavailable (<reason>)`. `reviews.check_run`

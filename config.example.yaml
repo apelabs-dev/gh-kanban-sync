@@ -79,6 +79,13 @@ prs:
       "package.json",
       "package-lock.json",
     ]
+  # Fork PRs whose Actions runs all await maintainer approval get no review,
+  # no card and no `Hermes review` check until the CI is approved (the missing
+  # required check blocks the merge). One #dev ping + one standby line per head.
+  ci_hold:
+    enabled: false
+    ping: true
+    recheck_seconds: 60
 
 kanban:
   # Which Kanban root every Kanban subprocess must see.
