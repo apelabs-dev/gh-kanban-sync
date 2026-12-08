@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from gh_kanban_sync import checkruns, prs, render_review
+from gh_kanban_sync import checkruns, ci_hold, prs, render_review
 from gh_kanban_sync.config import CiHoldConfig, ConfigError, _build_prs
 from gh_kanban_sync.notify import NotifyError
 from gh_kanban_sync.transport import Response
@@ -66,6 +66,8 @@ class FakeGitHub:
         self.runs = {SHA_A: [held_run()]}
         self.run_pages = {}  # sha -> [body bytes | dict], served verbatim per page
         self.ci_down = 0
+        self.pr_down = 0
+        self.race = []  # heads pushed right after the next PR reads, one per read
         self.comment_down = False
         self.comments = []
         self.log = []  # (method, path, payload)
@@ -128,7 +130,13 @@ class FakeGitHub:
             batch = runs[(page - 1) * 100 : page * 100]
             return json_response(200, {"total_count": len(runs), "workflow_runs": batch})
         if method == "GET" and path.endswith("/pulls/%d" % NUMBER):
-            return json_response(200, self.pr_payload())
+            if self.pr_down:
+                self.pr_down -= 1
+                raise RuntimeError("pulls api is down")
+            served = json_response(200, self.pr_payload())
+            if self.race:  # the contributor pushes right after this read
+                self.pr["head"] = self.race.pop(0)
+            return served
         if method == "GET" and path.endswith("/pulls"):
             open_prs = [self.pr_payload()] if self.pr["state"] == "open" else []
             return json_response(200, open_prs)
@@ -390,6 +398,89 @@ def test_a_head_that_already_went_to_a_reviewer_is_never_held(h):
     assert h.row().status != "ci_held"
 
 
+# -- the dispatch is bound to the head the gate classified --------------------
+SHA_C = "cc33" * 10
+
+
+def _check_posts_for(h, sha):
+    return [
+        payload
+        for method, path, payload in h.github.log
+        if method == "POST" and path.endswith("/check-runs") and payload.get("head_sha") == sha
+    ]
+
+
+def test_a_head_pushed_after_the_gate_read_is_left_to_the_next_pass(h):
+    h.approve()  # A's CI runs: the gate lets A through
+    h.webhook("opened")
+    h.github.runs[SHA_B] = [held_run(sha=SHA_B)]
+    h.github.race = [SHA_B]  # B lands between the gate's read and the dispatch read
+
+    with no_checkruns() as calls:
+        assert h.due_pass() == ["deferred"]
+
+    assert calls == []
+    assert h.card_writes() == []
+    assert prs.round_sha_for(h.ctx, REPO, NUMBER) is None
+    assert h.row().review_due_at is not None  # still due
+
+    with no_checkruns() as calls:
+        assert h.due_pass() == ["ci_held"]  # the next pass classifies B
+
+    assert calls == []
+    assert h.card_writes() == [] and h.github.check_writes() == []
+    assert h.row().status == "ci_held"
+    assert SHA_B[:7] in h.standby_bodies()[-1] and len(h.pings) == 1
+
+
+def test_a_head_the_gate_could_not_read_is_left_to_the_next_pass(h):
+    h.github.pr_down = 1  # the gate's PR read fails; the dispatch read succeeds
+    h.webhook("opened")
+
+    with no_checkruns() as calls:
+        assert h.due_pass() == ["deferred"]
+        assert h.due_pass() == ["ci_held"]
+
+    assert calls == []
+    assert h.card_writes() == [] and h.github.check_writes() == []
+
+
+def test_a_head_pushed_during_a_supersede_is_not_dispatched_either(h, monkeypatch):
+    monkeypatch.setenv("GH_SYNC_CAPABILITIES", "reopen,link-ref,reclaim")
+    h.approve()
+    h.webhook("opened")
+    assert h.due_pass() == ["created"]  # round 1 runs on A
+    shows = iter(["running", "running"])  # the push's read, then the due pass's
+    h.runner.responses["show"] = lambda argv, env: (
+        0,
+        json.dumps({"task": {"id": "t_c0de0001", "status": next(shows, "ready")}}),
+        "",
+    )
+    h.push(SHA_B, runs=[started_run(sha=SHA_B)])
+    h.github.runs[SHA_C] = [held_run(sha=SHA_C)]
+    h.github.race = [SHA_C]  # C lands between the gate's read of B and the dispatch read
+    writes = len(h.card_writes())
+
+    assert h.due_pass() == ["deferred"]
+
+    assert len(h.card_writes()) == writes
+    assert _check_posts_for(h, SHA_B) == [] and _check_posts_for(h, SHA_C) == []
+    assert prs.round_sha_for(h.ctx, REPO, NUMBER) == SHA_A
+    assert h.due_pass() == ["ci_held"]
+    assert len(h.card_writes()) == writes and _check_posts_for(h, SHA_C) == []
+
+
+def test_a_same_repo_head_pushed_after_the_gate_read_is_dispatched_as_today(
+    tmp_path, shipped_config, clock
+):
+    h = Harness(tmp_path, shipped_config, clock, fork=False)
+    h.webhook("synchronize")  # the engine missed `opened`: the due pass creates the card
+    h.github.race = [SHA_B]
+
+    assert h.due_pass() == ["created"]
+    assert prs.round_sha_for(h.ctx, REPO, NUMBER) == SHA_B
+
+
 # -- fail open ---------------------------------------------------------------
 @pytest.mark.parametrize(
     "pages",
@@ -401,8 +492,14 @@ def test_a_head_that_already_went_to_a_reviewer_is_never_held(h):
         [{"total_count": True, "workflow_runs": [held_run()]}],
         [{"total_count": 2, "workflow_runs": [held_run(), dict(started_run(5002), head_sha=None)]}],
         [{"total_count": 1, "workflow_runs": [dict(held_run(), id=True)]}],
+        [{"total_count": 2, "workflow_runs": [held_run()]}, {"total_count": 2, "workflow_runs": [held_run()]}],
+        [{"total_count": 1, "workflow_runs": [held_run(), held_run()]}],
+        [{"total_count": 3, "workflow_runs": [held_run()]}, {"total_count": 2, "workflow_runs": [held_run(5002)]}],
     ],
-    ids=["null", "empty-object", "bare-list", "truncated", "bool-count", "no-head-sha", "bool-id"],
+    ids=[
+        "null", "empty-object", "bare-list", "truncated", "bool-count", "no-head-sha", "bool-id",
+        "repeated-id", "repeated-id-one-page", "shifted-total",
+    ],
 )
 def test_malformed_ci_state_never_holds(h, pages, caplog):
     h.github.run_pages[SHA_A] = pages
@@ -413,6 +510,20 @@ def test_malformed_ci_state_never_holds(h, pages, caplog):
     assert len(h.card_creates()) == 1
     assert h.pings == []
     assert any(getattr(r, "event", None) == "prs.ci_hold_check_failed" for r in caplog.records)
+
+
+def test_a_listing_that_ends_short_is_rejected_where_it_ends(h):
+    h.github.run_pages[SHA_A] = [
+        {"total_count": 2, "workflow_runs": [held_run()]},
+        {"total_count": 2, "workflow_runs": []},
+    ]
+
+    with pytest.raises(ValueError):
+        ci_hold.held_runs(h.ctx, REPO, SHA_A)
+
+    assert [p for _, p, _ in h.github.log if p.endswith("/actions/runs")] == [
+        "/repos/%s/actions/runs" % BASE
+    ] * 2
 
 
 def test_unreadable_ci_state_never_holds(h, caplog):
