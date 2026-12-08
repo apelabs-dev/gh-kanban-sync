@@ -164,6 +164,18 @@ class PrwatchConfig:
     author: Optional[str] = None
 
 
+_CI_HOLD_KEYS = {"enabled", "ping", "recheck_seconds"}
+
+
+@dataclass(frozen=True)
+class CiHoldConfig:
+    """``prs.ci_hold``: no review while a fork head's CI awaits approval."""
+
+    enabled: bool = False
+    ping: bool = True
+    recheck_seconds: int = 60
+
+
 @dataclass(frozen=True)
 class PrsConfig:
     skip_head_prefixes: tuple[str, ...] = ("release-please--",)
@@ -192,6 +204,7 @@ class PrsConfig:
         "package.json",
         "package-lock.json",
     )
+    ci_hold: CiHoldConfig = field(default_factory=CiHoldConfig)
 
 
 _KANBAN_KEYS = {"shared_home"}
@@ -747,6 +760,23 @@ def _build_prs(raw: Any) -> PrsConfig:
             "release_committers", defaults.release_committers
         ),
         release_files=prefixes("release_files", defaults.release_files),
+        ci_hold=_build_ci_hold(mapping.get("ci_hold")),
+    )
+
+
+def _build_ci_hold(raw: Any) -> CiHoldConfig:
+    mapping = _expect_mapping(raw, "prs.ci_hold")
+    unknown = sorted(set(mapping) - _CI_HOLD_KEYS)
+    if unknown:
+        raise ConfigError("unknown prs.ci_hold config key(s): %s" % ", ".join(unknown))
+    defaults = CiHoldConfig()
+    return CiHoldConfig(
+        enabled=_as_bool(mapping.get("enabled", defaults.enabled), "prs.ci_hold.enabled"),
+        ping=_as_bool(mapping.get("ping", defaults.ping), "prs.ci_hold.ping"),
+        recheck_seconds=_as_int(
+            mapping.get("recheck_seconds", defaults.recheck_seconds),
+            "prs.ci_hold.recheck_seconds",
+        ),
     )
 
 

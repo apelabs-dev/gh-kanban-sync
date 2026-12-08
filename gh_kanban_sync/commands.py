@@ -345,7 +345,7 @@ def _resume(ctx, repo, number, full) -> None:
     # so the dispatch ledger alone would make a same-head resume a noop. Force
     # the round unless this head really posted a verdict.
     mode = None if head and reviewed == head else "full"
-    prs.arm_round_now(ctx, repo, number, mode=mode, head_sha=head)
+    prs.arm_round_now(ctx, repo, number, mode=mode, head_sha=head, resume=True)
 
 
 def _status(ctx, repo, number, full) -> None:
