@@ -1864,6 +1864,9 @@ def _next_review_round(
     if status == "running":
         return _defer_due(ctx, entity, now)
 
+    if gated_sha is not None and ci_hold.applies(ctx, repo, pr):
+        if entity.last_head_sha != gated_sha:  # _pr_with_head would dispatch the row's head
+            return _defer_due(ctx, entity, now)  # a webhook moved it: the next pass classifies
     data = _pr_with_head(pr if isinstance(pr, dict) else {}, entity)
     was_completed = status in ("done", "review")
 
