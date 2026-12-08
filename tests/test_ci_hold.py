@@ -170,8 +170,12 @@ class FakeGitHub:
 
 
 @contextmanager
-def no_checkruns():
-    """Every ``checkruns`` function records its call and raises while held."""
+def no_checkruns(allow=()):
+    """Every ``checkruns`` function records its call and raises while held.
+
+    *allow* names read-only entry points left real; each runs against the
+    untrapped module, so its own private helpers work.
+    """
     calls = []
     saved = {
         name: fn
@@ -186,13 +190,22 @@ def no_checkruns():
 
         return raiser
 
-    for name in saved:
-        setattr(checkruns, name, trap(name))
+    def real(name):
+        def run(*args, **kwargs):
+            vars(checkruns).update(saved)
+            try:
+                return saved[name](*args, **kwargs)
+            finally:
+                vars(checkruns).update(traps)
+
+        return run
+
+    traps = {name: real(name) if name in allow else trap(name) for name in saved}
+    vars(checkruns).update(traps)
     try:
         yield calls
     finally:
-        for name, fn in saved.items():
-            setattr(checkruns, name, fn)
+        vars(checkruns).update(saved)
 
 
 class Harness:
@@ -471,20 +484,90 @@ def test_a_force_for_an_older_head_does_not_lift_the_hold(h):
     assert h.card_writes() == []
 
 
-def test_resume_on_a_held_head_returns_to_the_hold_without_a_second_ping(h):
+def test_pause_and_resume_on_a_held_head_write_no_check_of_any_kind(h):
     _held(h)
-    h.command("pause")
-    assert h.row().review_due_at is None  # pause wins over the recheck
-    assert h.due_pass() == []
 
-    h.command("resume")
-    with no_checkruns() as calls:
+    # Trapped from the first pause through the end. `pending` is reconcile's
+    # local read of unfinished check records; it never writes.
+    with no_checkruns(allow=("pending",)) as calls:
+        h.command("pause")
+        assert h.row().review_due_at is None  # pause wins over the recheck
+        assert h.due_pass() == []
+        prs.reconcile_prs(h.ctx, BASE)
+
+        h.command("resume")
         assert h.due_pass(seconds=5) == ["ci_held"]
+        prs.reconcile_prs(h.ctx, BASE)
         assert h.due_pass() == ["ci_held"]
 
     assert calls == []
+    assert h.github.check_writes() == []  # the missing check still blocks merge
+    assert h.row().status == "ci_held" and not prs.paused(h.ctx, REPO, NUMBER)
     assert len(h.pings) == 1
     assert h.card_writes() == []
+
+
+def _paused_check_posts(h):
+    return [
+        payload
+        for method, path, payload in h.github.log
+        if method == "POST" and path.endswith("/check-runs")
+        and payload.get("conclusion") == "neutral"
+        and (payload.get("output") or {}).get("title") == "Review paused"
+    ]
+
+
+@pytest.mark.parametrize("ci", ["unreadable", "approved"])
+def test_pause_posts_the_paused_check_as_today_unless_the_head_is_known_held(h, ci):
+    _held(h)
+    if ci == "unreadable":
+        h.github.ci_down = 1
+    else:
+        h.approve()
+
+    h.command("pause")
+
+    [check] = _paused_check_posts(h)
+    assert check["head_sha"] == SHA_A
+    assert prs.paused(h.ctx, REPO, NUMBER)
+
+
+def _held_line(body):
+    return HELD_WORDING in body and "Approve and run workflows" in body and PR_URL in body
+
+
+def _comment_writes(h):
+    return [
+        m for m, p, _ in h.github.log
+        if m in ("POST", "PATCH") and "/comments" in p and not p.endswith("/reactions")
+    ]
+
+
+def test_status_on_a_held_head_keeps_the_approve_instructions(h):
+    _held(h)
+
+    h.command("status")
+    assert h.due_pass() == ["ci_held"]
+
+    [body] = h.standby_bodies()
+    assert _held_line(body)
+    writes = len(_comment_writes(h))
+    assert h.due_pass() == ["ci_held"]
+    assert len(_comment_writes(h)) == writes  # restored once, not rewritten every pass
+    assert len(h.pings) == 1
+
+
+def test_resume_on_a_held_head_restores_the_held_line_over_the_paused_text(h):
+    _held(h)
+    h.command("pause")
+    assert "— paused" in h.standby_bodies()[-1]
+
+    h.command("resume")
+    assert h.due_pass(seconds=5) == ["ci_held"]
+
+    [body] = h.standby_bodies()
+    assert _held_line(body) and "paused" not in body
+    assert len(h.pings) == 1
 
 
 def test_close_clears_the_hold(h):
