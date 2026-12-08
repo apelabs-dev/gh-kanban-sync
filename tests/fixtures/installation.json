@@ -1,0 +1,10 @@
+{
+  "action": "created",
+  "installation": {
+    "id": 12345,
+    "app_id": 999,
+    "account": {"login": "example-org", "type": "Organization"},
+    "repository_selection": "all"
+  },
+  "sender": {"login": "octocat"}
+}

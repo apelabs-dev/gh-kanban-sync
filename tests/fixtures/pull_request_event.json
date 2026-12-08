@@ -1,0 +1,26 @@
+{
+  "action": "opened",
+  "number": 44,
+  "pull_request": {
+    "number": 44,
+    "title": "Add sync engine",
+    "body": "Implements t_3d755bf6",
+    "state": "open",
+    "draft": false,
+    "merged": false,
+    "updated_at": "2026-11-03T11:00:00Z",
+    "user": {"login": "octocat", "type": "User"},
+    "head": {"sha": "abc123def456", "ref": "feat/sync"},
+    "base": {"sha": "def456abc123", "ref": "main"}
+  },
+  "repository": {
+    "id": 101,
+    "name": "sur9e",
+    "full_name": "example-org/sur9e",
+    "archived": false,
+    "disabled": false,
+    "owner": {"login": "example-org"}
+  },
+  "installation": {"id": 12345},
+  "sender": {"login": "octocat"}
+}

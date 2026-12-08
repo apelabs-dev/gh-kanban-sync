@@ -1,0 +1,20 @@
+{
+  "state": "OPEN",
+  "title": "Add a retry budget to the transport",
+  "url": "https://github.com/NousResearch/hermes-agent/pull/147742",
+  "mergedAt": null,
+  "mergedBy": null,
+  "reviews": [],
+  "comments": [],
+  "statusCheckRollup": [
+    {
+      "conclusion": "SUCCESS",
+      "status": "COMPLETED"
+    },
+    {
+      "conclusion": "SUCCESS",
+      "status": "COMPLETED"
+    }
+  ],
+  "mergeable": "UNKNOWN"
+}

@@ -1,0 +1,144 @@
+# gh-kanban-sync configuration template.
+#
+# Copy this file to ~/.hermes/gh-kanban-sync/config.yaml (or, if HERMES_HOME is
+# set, to $HERMES_HOME/gh-kanban-sync/config.yaml) and edit it. The loader
+# resolves, highest precedence first:
+#
+#   --config PATH  >  GH_SYNC_CONFIG  >  $HERMES_HOME/gh-kanban-sync/config.yaml
+#
+# Never commit a populated copy: it names your organization and repositories.
+
+org: example-org
+
+# Dry-run is the safe default. Live requires an explicit override:
+#   --no-dry-run  /  GH_SYNC_DRY_RUN=false  /  dry_run: false
+dry_run: true
+
+# Interpreter for the triager's label helper. "" means auto-probe: use the
+# running interpreter when it imports PyYAML, PyJWT and cryptography without
+# PYTHONPATH, else the Hermes agent venv, else the running interpreter (which
+# then explains the missing dependency). Set an absolute path to override it;
+# "~" is expanded.
+label_helper_python: ""
+
+github:
+  app_id: null                     # null = unauthenticated reads only
+  private_key_path: "~/.hermes/secrets/github-app.pem"
+  api_url: "https://api.github.com"
+  # This App's own bot login ("<app-slug>[bot]"). Empty: derive it once from
+  # GET /app, and if that fails accept any Bot author (legacy behaviour).
+  # Set it to stop adopting a marker comment another bot echoed on the issue.
+  bot_login: ""
+  timeout_seconds: 20
+
+repos:
+  # <repo name>: {board: <board slug>, checkout: <local path or null>, areas: [...]}
+  # `areas` lists the area: label values allowed for that repo. The label
+  # helper creates a missing area:<value> label only when the value is listed;
+  # type: and priority: use one fixed universal set for every repo.
+  # example-org/sample-repo: {board: sample-board, checkout: "~/projects/sample-repo", areas: [sync, budgets, ui, data, agent, docs]}
+  # `release_files` adds exact paths to prs.release_files for that repo only.
+  # hermes-mock-review: {board: mock-review, checkout: "~/projects/hermes-mock-review", release_files: ["mockreview/__init__.py"]}
+
+unmapped_repo:
+  board: default
+  approval: true                   # ping + blocked approval card; board created on yes
+
+bots:
+  authors: ["dependabot[bot]", "release-please[bot]", "coderabbitai[bot]"]
+  suffix_pattern: "*[bot]"         # any author matching this glob is a bot
+
+prwatch:
+  # GitHub login whose outside-org PRs are watched. null (or omitting this key)
+  # DISABLES the outside-repo PR watch; set a login here to enable it.
+  author: null
+
+prs:
+  # Release PRs get no review card. The head-branch prefix is the primary rule;
+  # title prefixes are a fallback for variants that use an ordinary branch, and
+  # only count when followed by a version number.
+  # An explicit empty list ([]) disables that rule, so nothing is skipped.
+  skip_head_prefixes: ["release-please--"]
+  skip_title_prefixes: ["chore(main): release", "chore: release"]
+  # The release PR also gets the required `Hermes review` check, posted by the
+  # bot as a neutral "Review not run — release PR". Only when every guard holds:
+  # same-repo head, author in release_logins, head branch under
+  # skip_head_prefixes, every commit authored by a release login and verified
+  # by GitHub with a release_committers committer, and every
+  # changed file an exact entry in release_files. A repo can add its own files
+  # with repos.<name>.release_files. Empty release_files = the check is never posted.
+  release_logins: ["github-actions[bot]", "app/github-actions"]
+  # Committers allowed on every release commit (web-flow is GitHub's own committer).
+  release_committers: ["web-flow"]
+  release_files:
+    [
+      "CHANGELOG.md",
+      ".release-please-manifest.json",
+      "plugin.yaml",
+      "pyproject.toml",
+      "package.json",
+      "package-lock.json",
+    ]
+
+kanban:
+  # Which Kanban root every Kanban subprocess must see.
+  # Unset (""): pin the subprocess to the invoking $HERMES_HOME, so a worker
+  #   profile stays fully isolated from the live boards.
+  # Set (e.g. "~/.hermes"): the shared root all profiles must see. It wins over
+  #   the invoking home. Set it when a reviewer profile runs post-review or
+  #   ping-review: the source-card verdict comment then lands on the real card,
+  #   and notifications resolve channel names from the shared root.
+  shared_home: ""
+
+timing:
+  debounce_seconds: 600
+  reconcile_interval_seconds: 900
+
+reviews:
+  # Publish the "Hermes review" check run on the PR head commit of every round.
+  # The publisher also needs the App's checks:write permission.
+  check_run: true
+  # Keep one standby comment on the PR, edited in place every round (never a
+  # new comment per push). Set false to leave the PR comment surface alone.
+  standby_comment: true
+  # How long a burst of pushes is coalesced before one review round is
+  # dispatched. The legacy timing.review_debounce_seconds key is still read
+  # when this is absent.
+  coalesce_seconds: 60
+  # Operator commands in PR comments: "@<your-bot> review", "full review",
+  # "pause", "resume", "status" (whole comment only). Set false to ignore them.
+  # A trusted operator's near miss at one of this install's handles (a typo or
+  # the same family) gets one short hint comment (no reaction, no round, no
+  # standby edit); other handles are ignored.
+  commands: true
+  # This install's bot handle: your GitHub App's bot login, e.g.
+  # commands_mentions: ["@my-bot"]. Set it. Hints name only these handles. The
+  # built-in @hermes-review is a fallback that stays accepted, but it is an
+  # unrelated real GitHub user, so mentioning it pings a stranger.
+  # Small-PR author opt-out. A PR body containing `marker` from an OWNER /
+  # MEMBER / COLLABORATOR, with additions+deletions <= max_changed_lines and
+  # changed_files <= max_changed_files, gets no review round for that head; the
+  # "Hermes review" check is published completed/neutral ("Review skipped").
+  # Over a cap or from anyone else, the PR is reviewed as usual.
+  skip:
+    enabled: true
+    marker: "[skip hermes-review]"
+    max_changed_lines: 100
+    max_changed_files: 10
+  # Which check conclusion each review verdict maps onto:
+  # verdict_map:
+  #   ship: success
+  #   ship with nits: success
+  #   changes requested: neutral
+  #   changes needed: neutral
+  #   blocked: neutral
+
+discord:
+  targets: {dev: "#dev", logs: "#logs"}   # channel names, never numeric ids
+
+state:
+  # Defaults to $HERMES_HOME/gh-kanban-sync (state.db, dry-run.jsonl and
+  # sync.log live there). A worker profile without its own config follows the
+  # root config home; kanban.shared_home wins over both. Override with
+  # state.dir, --state-dir, or GH_SYNC_STATE_DIR (in increasing precedence).
+  # dir: ~/.hermes/gh-kanban-sync

@@ -1,0 +1,19 @@
+[
+  {
+    "id": 301,
+    "user": {
+      "login": "bob"
+    },
+    "body": "this loop is O(n^2) on large budgets",
+    "path": "src/transport.py",
+    "line": 88
+  },
+  {
+    "id": 302,
+    "user": {
+      "login": "coderabbitai[bot]"
+    },
+    "body": "nit: rename",
+    "path": "src/transport.py"
+  }
+]

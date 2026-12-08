@@ -1,0 +1,26 @@
+{
+  "total_count": 3,
+  "check_runs": [
+    {
+      "id": 1001,
+      "name": "ci/test",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/example-org/sur9e/runs/1001"
+    },
+    {
+      "id": 1002,
+      "name": "ci/lint",
+      "status": "completed",
+      "conclusion": "skipped",
+      "html_url": "https://github.com/example-org/sur9e/runs/1002"
+    },
+    {
+      "id": 1003,
+      "name": "ci/typecheck",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/example-org/sur9e/runs/1003"
+    }
+  ]
+}

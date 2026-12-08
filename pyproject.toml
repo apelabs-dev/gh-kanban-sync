@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gh-kanban-sync"
+version = "0.1.0"
+description = "Sync GitHub issues and pull requests into Hermes Kanban boards."
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+authors = [{ name = "Arsenii Peskovatskov" }]
+# Ceilings track the releases Hermes' dependency resolver picks today; raise
+# them when a dependency's next major lands (a too-low ceiling makes Hermes
+# disable the plugin at enable time: "requires X, but Y is installed").
+dependencies = [
+    "PyJWT>=2.8,<3",
+    "cryptography>=41,<51",
+    "PyYAML>=6,<7",
+]
+
+[tool.setuptools.packages.find]
+include = ["gh_kanban_sync*"]

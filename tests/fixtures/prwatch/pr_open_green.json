@@ -1,0 +1,37 @@
+{
+  "state": "OPEN",
+  "title": "Add a retry budget to the transport",
+  "url": "https://github.com/NousResearch/hermes-agent/pull/147742",
+  "mergedAt": null,
+  "mergedBy": null,
+  "reviews": [
+    {
+      "id": "PRR_kwDO1",
+      "author": {
+        "login": "alice"
+      },
+      "state": "COMMENTED",
+      "body": "  Looks close.\n\nOne question on the budget default.  "
+    }
+  ],
+  "comments": [
+    {
+      "id": "IC_kwDO1",
+      "author": {
+        "login": "alice"
+      },
+      "body": "Can you add a test for the exhausted case?"
+    }
+  ],
+  "statusCheckRollup": [
+    {
+      "conclusion": "SUCCESS",
+      "status": "COMPLETED"
+    },
+    {
+      "conclusion": "SUCCESS",
+      "status": "COMPLETED"
+    }
+  ],
+  "mergeable": "MERGEABLE"
+}

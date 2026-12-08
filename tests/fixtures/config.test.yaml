@@ -1,0 +1,42 @@
+# Test fixture: the config.example.yaml schema with a populated repo map.
+# The conftest `config_path` fixture points here, so the shipped example stays
+# a placeholder-only template and the repo ships no runnable config.yaml.
+org: example-org
+dry_run: true
+
+github:
+  app_id: null
+  private_key_path: "~/.hermes/secrets/github-app.pem"
+  api_url: "https://api.github.com"
+  timeout_seconds: 20
+
+repos:
+  sur9e:              {board: sur9e,          checkout: "~/projects/sur9e"}
+  sur9e-landing:      {board: sur9e,          checkout: null}
+  hermes-finance:     {board: hermes-finance, checkout: "~/projects/hermes-finance"}
+  hermes-mock-review: {board: mock-review,    checkout: "~/projects/hermes-mock-review"}
+  example-org:        {board: example-org,    checkout: "~/projects/example-org"}
+
+unmapped_repo:
+  board: default
+  approval: true
+
+bots:
+  authors: ["dependabot[bot]", "release-please[bot]", "coderabbitai[bot]"]
+  suffix_pattern: "*[bot]"
+
+timing:
+  debounce_seconds: 600
+  reconcile_interval_seconds: 900
+  review_debounce_seconds: 600
+
+reviews:
+  # Off in the shared fixture so request-sequence assertions in unrelated suites stay
+  # exact; the dedicated standby tests enable it explicitly.
+  standby_comment: false
+
+discord:
+  targets: {dev: "#dev", logs: "#logs"}
+
+state:
+  # Omitted: defaults to $HERMES_HOME/gh-kanban-sync.

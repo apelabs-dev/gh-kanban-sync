@@ -1,0 +1,33 @@
+#!/usr/bin/env python3
+"""Thin CLI entrypoint. Run with the Hermes venv interpreter in production:
+
+    ~/.hermes/hermes-agent/venv/bin/python bin/gh-sync --help
+
+The shebang deliberately uses /usr/bin/env python3 (portable); the supported
+runtime is the venv interpreter, which has PyJWT/cryptography.
+"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+try:
+    from gh_kanban_sync.cli import main  # noqa: E402
+except ModuleNotFoundError as exc:
+    # Only a missing third-party module takes the friendly path. A missing
+    # module inside the package is a real bug: re-raise it so the normal
+    # traceback reaches the operator instead of blaming the dependencies.
+    top_level = (exc.name or "").split(".")[0]
+    if not top_level or top_level == "gh_kanban_sync":
+        raise
+    sys.stderr.write(
+        "gh-sync: %s cannot import required module %r; the helper needs PyYAML "
+        "and PyJWT — use an interpreter that has them, or set "
+        "label_helper_python in config.yaml\n"
+        % (sys.executable or "python3", exc.name)
+    )
+    sys.exit(2)
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,23 @@
+{
+  "action": "opened",
+  "issue": {
+    "number": 12,
+    "title": "Triage imported issue",
+    "body": "Steps to reproduce...",
+    "state": "open",
+    "updated_at": "2026-11-03T10:00:00Z",
+    "html_url": "https://github.com/example-org/sur9e/issues/12",
+    "user": {"login": "octocat", "type": "User"},
+    "labels": [{"name": "bug"}]
+  },
+  "repository": {
+    "id": 101,
+    "name": "sur9e",
+    "full_name": "example-org/sur9e",
+    "archived": false,
+    "disabled": false,
+    "owner": {"login": "example-org"}
+  },
+  "installation": {"id": 12345},
+  "sender": {"login": "octocat"}
+}
